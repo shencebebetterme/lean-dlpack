@@ -1,0 +1,5 @@
+{
+  "mode": "capsule",
+  "has_deleter": true,
+  "events": ["consume", "drop_capsule", "read", "read", "drop_owner", "deleter"]
+}

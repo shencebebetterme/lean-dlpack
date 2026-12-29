@@ -1,0 +1,53 @@
+# 用 Lean 验证 DLPack 张量视图
+
+[English](README.md) · [输入协议与前提](docs/protocol.md) · [定理导读](docs/proofs.md)
+
+**两个张量都能放进 18 字节，怎么判断接收方拿到的是转置矩阵？**
+对一个 3 × 3 的有符号 16 位整数矩阵，即使导出时漏掉转置，形状、存储空间和第一个元素仍然完全相同。验证器会指出一处可以手算的差异。
+
+| 比较项 | 原矩阵 | 预期转置 | 错误导出 |
+|---|---:|---:|---:|
+| 步长，单位为元素 | (3, 1) | (1, 3) | (3, 1) |
+| 覆盖全部读取的最小字节区间 | [0, 18) | [0, 18) | [0, 18) |
+| 坐标 [1, 0] 的起始字节 | 6 | **2** | **6** |
+
+## 先运行示例
+
+安装 [Elan](https://github.com/leanprover/elan) 后即可构建。项目固定为 Lean 4.35.0，无额外 Lake 依赖。
+
+```sh
+lake build
+.lake/build/bin/dlpack-check examples/square.json
+# 预期退出码 1，坐标 [1,0] 的地址应为 2，实际为 6。
+.lake/build/bin/dlpack-check examples/sliced-transpose.json
+# 退出码 0，先选取两行、倒序隔列采样，再转置。
+.lake/build/bin/dlpack-check examples/weights.json
+# 退出码 0，四维 uint8 张量的目标坐标对应第 291 号字节。
+```
+
+| 模式 | 检查内容 | 示例 |
+|---|---|---|
+| `inspect` | 所有位置的读取是否都落在给定缓冲区内 | [倒序视图](examples/reverse.json)、[起点越界](examples/underflow.json) |
+| `compare` | 切片和轴置换后，两个视图对每个逻辑坐标是否读取相同字节 | [正确变换](examples/sliced-transpose.json)、[漏做转置](examples/square.json) |
+| `capsule` | 单个胶囊的所有权转移和回调顺序是否满足模型要求 | [正常接收](examples/adopted.json)、[重复回调](examples/duplicate-release.json) |
+
+可传入一个 JSON 文件，也可以从标准输入逐行读取 JSON。正常通过、模型拒绝和输入错误的退出码分别为 0、1、2。多行取最大退出码。
+
+## 证明边界
+
+- [边界检查](DLPack/Descriptor.lean)对所支持的描述符给出充要判据，覆盖任意秩、负步长、零步长、向量元素、标量和空数组。访问越界时能给出合法的逻辑坐标及其越界的字节范围。
+- [视图比较](DLPack/Compare.lean)只需核对非空视图的基址和长度大于 1 的各轴步长，即可推断所有读取地址的关系。支持[正反切片](DLPack/Slice.lean)及[任意轴置换](DLPack/Transpose.lean)。
+- [胶囊模型](DLPack/Capsule.lean)支持两种析构顺序。合法前缀最多消费一次、回调一次。完整轨迹有非空析构回调时须调用一次，没有时调用零次。
+
+[DLPack v1.4 头文件](https://github.com/dmlc/dlpack/blob/v1.4/include/dlpack/dlpack.h)描述了缓冲区布局，但没有给出实际分配长度。调用者需提供可信的共同基址和容量，并确认 CPU 设备及本机字节序。地址一致不保证写入安全，零步长等情况可能有别名。证明从已解码的元数据和[胶囊事件](https://dmlc.github.io/dlpack/latest/python_spec.html)开始，未验证原始指针、析构函数实现、设备流或并发执行。
+
+## 本地复核
+
+```sh
+scripts/check.sh
+python3.13 -m venv .venv
+.venv/bin/python -m pip install --only-binary=:all: -r requirements-numpy.txt
+PYTHON=.venv/bin/python scripts/check.sh --numpy
+```
+
+基础检查依赖 Lean 及 Python 3.10 以上版本。它审计公理、运行 `leanchecker` 并核对 5,253 组边界、3,366 组视图变换和 15,624 组短事件轨迹配置。可选的 NumPy 2.2.3 检查实际导出及接收 910 个胶囊，覆盖 14 种数据类型、10,780 个地址。检查会观察胶囊改名及 NumPy 接收的视图，不会拦截或调用原生析构回调。

@@ -1,0 +1,13 @@
+name = "lean-dlpack"
+version = "0.1.0"
+defaultTargets = ["DLPack", "dlpack-check"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "DLPack"
+
+[[lean_exe]]
+name = "dlpack-check"
+root = "Main"

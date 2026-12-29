@@ -1,0 +1,12 @@
+{
+  "mode": "inspect",
+  "allocation_bytes": 384,
+  "tensor": {
+    "shape": [2, 3, 4, 16],
+    "strides": [192, 64, 16, 1],
+    "data_offset": 0,
+    "byte_offset": 0,
+    "dtype": {"code": 1, "bits": 8, "lanes": 1}
+  },
+  "indices": [[1, 1, 2, 3]]
+}

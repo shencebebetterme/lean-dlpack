@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+if (( $# > 1 )) || [[ ${1:-} != "" && ${1:-} != --numpy ]]; then
+    echo 'Usage: scripts/check.sh [--numpy]' >&2
+    exit 2
+fi
+export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-4}"
+export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
+export PYTHONOPTIMIZE=0
+PYTHON="${PYTHON:-python3}"
+lake --wfail build
+lake env lean -DwarningAsError=true tests/Examples.lean
+lake env lean -DwarningAsError=true tests/Audit.lean
+lake env leanchecker DLPack Main
+"$PYTHON" -W error tests/test_cli.py
+"$PYTHON" -W error tests/test_capsules.py
+if [[ ${1:-} == --numpy ]]; then
+    "$PYTHON" -W error tests/numpy_diff.py
+fi

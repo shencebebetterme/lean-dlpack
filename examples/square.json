@@ -1,0 +1,13 @@
+{
+  "mode": "compare",
+  "allocation_bytes": 18,
+  "source": {
+    "shape": [3, 3], "strides": [3, 1],
+    "dtype": {"code": 0, "bits": 16, "lanes": 1}
+  },
+  "order": [1, 0],
+  "candidate": {
+    "shape": [3, 3], "strides": [3, 1],
+    "dtype": {"code": 0, "bits": 16, "lanes": 1}
+  }
+}
