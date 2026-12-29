@@ -144,3 +144,9 @@ For example, a negative stride can use a data pointer in the middle of the
 allocation and a zero DLPack byte offset. The test never reads an arbitrary
 DLPack header or native buffer contents by pointer, and does not certify the
 NumPy implementation.
+
+## Follow the last borrow
+
+The [CPU lifetime proof](lifetime.md#reading-the-proof) derives a read interval
+for each handle, fresh storage for each copy and the position of the single
+callback relative to every borrowed handle in the closed history.

@@ -11,6 +11,7 @@ Verify a DLPack tensor handoff from a producer to a consumer. Lean compares shap
 * [The bounds check](DLPack/Descriptor.lean) is necessary and sufficient for every logical element of a supported descriptor to fit. On failure the access witness is in shape and its bytes extend beyond the allocation. Signed and zero strides, vector lanes, empty arrays and rank-zero tensors are covered.
 * [The comparison](DLPack/Compare.lean) is complete for affine address equality. Only the base and strides of axes with more than one element matter for a nonempty view. [Slicing](DLPack/Slice.lean) supports positive and negative steps. [Transposition](DLPack/Transpose.lean) supports arbitrary axis permutations.
 * [The ownership model](DLPack/Capsule.lean) allows either destructor order. Valid prefixes permit at most one consumer and one callback. Every closed history invokes a non-null deleter exactly once, with zero callbacks when absent.
+* [CPU lifetimes](DLPack/Lifetime.lean) track individual handles through aliases and copies. Every borrowed read precedes release. Every borrowed handle has been dropped by the time the single managed-tensor callback runs.
 
 DLPack carries no allocation length. A trusted host supplies the common base
 and extent, CPU device and native-endian interpretation. Two descriptors
@@ -53,6 +54,41 @@ capsule NumPy consumes, exclusively for its own local fixtures. Trust the
 host's allocation and observations, the JSON adapter and external digest
 comparison. The kernel starts at typed descriptors. Capsule renaming alone
 does not establish eventual release.
+
+## When can the producer free its buffer?
+
+A [C producer](tools/lifetime_producer.c) exports four 16-bit CPU values. NumPy
+borrows the array, makes a view and is asked to copy it. The producer logs
+the capsule destructor and the managed-tensor callback separately. The
+[recorder](tools/capture_lifetime.py) checks storage sharing with NumPy.
+
+| First session, zero-based events | Callback | Reads after callback | Wrong words |
+|---|---:|---:|---:|
+| [Copy, shell dropped first](examples/lifetime/numpy.json) | 8 | 2 | 0 |
+| [Copy, shell dropped last](examples/lifetime/numpy-alt.json) | 7 | 2 | 0 |
+| [Adapter substitutes a view](examples/lifetime/numpy-bad.json) | 13 | 0 | 0 |
+
+The last run retains the borrowed allocation through the final view. All
+16 sampled words match. Lean locates the broken copy contract at event 2
+and proves the requested separation false. No invalid read is attempted.
+Each recording also includes an unused capsule and a real NumPy refusal
+of a bfloat16 import, both with cleanup by the fresh capsule.
+
+```sh
+lake build
+out=$(mktemp -d)
+python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --write "$out/Proof.lean"
+python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --verify "$out/Proof.lean"
+python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json  # exit 1, copy_aliases_parent
+```
+
+The [offline CLI](tools/check_lifetime.py) kernel-checks every verdict.
+It returns 0 on success, 1 on a domain fault and 2 on malformed input,
+certificate mismatch or replay error. [Lifetime.sound](DLPack/Lifetime.lean)
+covers complete serial traces with accurate storage identities, unchanged
+whole arrays, a non-null deleter and synchronous cleanup. The recorder,
+external byte comparison and native memory safety remain trusted.
+See the [event format and replay instructions](docs/lifetime.md).
 
 ## A missing transpose
 
@@ -115,7 +151,7 @@ Lean code directly can execute commands and skips the external comparison.
 scripts/check.sh                    # Lean + Python 3.10+, no third-party packages
 python3.13 -m venv .venv            # optional real NumPy transfers
 .venv/bin/python -m pip install --only-binary=:all: -r requirements-numpy.txt
-PYTHON=.venv/bin/python scripts/check.sh --numpy
+PYTHON=.venv/bin/python scripts/check.sh --numpy  # Linux, cc and CPython headers
 .venv/bin/python tools/capture_numpy.py | cmp - examples/numpy/transpose.json
 .venv/bin/python tools/capture_numpy.py --stale | cmp - examples/numpy/stale.json
 ```
@@ -133,3 +169,10 @@ The [versioned handoff test](tests/handoff_differential.py) adds 56 transfers,
 It checks all 504 coordinate pairs and replays all 56 proofs. Even when
 all nine Boolean values are true, six coordinates point to different bytes.
 See the [handoff protocol](docs/protocol.md#handoff) and [proof guide](docs/proofs.md#5-follow-the-same-capsule).
+
+The [lifetime comparison](tests/lifetime_differential.py) checks all 120
+orders of four array drops and one capsule destruction under four adapter
+variants. The kernel replays 480 NumPy runs including 360 injected faults.
+All 7,680 sampled words agree. The [offline model](tests/lifetime_model.py)
+also checks the first failing event and diagnostic on 16,105 short histories
+and 2,772 captured histories and edits.

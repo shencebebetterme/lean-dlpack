@@ -11,6 +11,7 @@
 - [边界检查](DLPack/Descriptor.lean)对所支持的描述符给出充要判据，覆盖任意秩、负步长、零步长、向量元素、标量和空数组。访问越界时能给出合法的逻辑坐标及其越界的字节范围。
 - [视图比较](DLPack/Compare.lean)只需核对非空视图的基址和长度大于 1 的各轴步长，即可推断所有读取地址的关系。支持[正反切片](DLPack/Slice.lean)及[任意轴置换](DLPack/Transpose.lean)。
 - [胶囊模型](DLPack/Capsule.lean)支持两种析构顺序。合法前缀最多消费一次、回调一次。完整轨迹有非空析构回调时须调用一次，没有时调用零次。
+- [CPU 生命周期](DLPack/Lifetime.lean)逐个跟踪借用、别名和拷贝产生的句柄。所有借用读取都发生在释放之前。唯一一次托管张量回调触发时，所有借用句柄均已丢弃。
 
 [DLPack v1.4 头文件](https://github.com/dmlc/dlpack/blob/v1.4/include/dlpack/dlpack.h)描述了缓冲区布局，但没有给出实际分配长度。调用者需提供可信的共同基址和容量，并确认 CPU 设备及本机字节序。地址一致不保证写入安全，零步长等情况可能有别名。证明从已解码的元数据和[胶囊事件](https://dmlc.github.io/dlpack/latest/python_spec.html)开始，未验证原始指针、析构函数实现、设备流或并发执行。
 
@@ -41,6 +42,34 @@ python3 tools/check_transfer.py --emit-lean "$p/transpose.json" > /tmp/Transfer.
 这里限定 DLPack 1.0、CPU 设备 0 和零拷贝，允许只读标志。
 需要信任主机给出的共同分配区、记录结果、JSON 解析及外部摘要核对。内核从类型化描述符开始验证，
 仅观察胶囊改名无法证明最终释放。
+
+## 生产者何时可以释放缓冲区？
+
+[C 生产者](tools/lifetime_producer.c)导出四个 16 位整数。NumPy 借用该数组，创建视图，再按要求复制。
+生产者分别记录胶囊析构和托管张量的释放回调。[采集器](tools/capture_lifetime.py)用 NumPy 检查各数组的内存共享关系。
+
+| 第一个胶囊，事件下标从 0 开始 | 释放回调下标 | 回调后读取次数 | 读错的整数个数 |
+|---|---:|---:|---:|
+| [正常复制，先丢弃胶囊](examples/lifetime/numpy.json) | 8 | 2 | 0 |
+| [正常复制，最后丢弃胶囊](examples/lifetime/numpy-alt.json) | 7 | 2 | 0 |
+| [适配器误用视图](examples/lifetime/numpy-bad.json) | 13 | 0 | 0 |
+
+第三组实测中，借用持续到最后一个视图被丢弃。16 个实测整数全部一致，Lean 仍能定位第 2 号事件违反了独立拷贝约定，
+并证明两者未分离。整个过程没有尝试非法读取。每份记录还包含一个未消费的胶囊，
+以及一次 NumPy 在接收前拒绝 bfloat16 的实测。两者均由未改名的胶囊负责释放。
+
+```sh
+lake build
+out=$(mktemp -d)
+python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --write "$out/Proof.lean"
+python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --verify "$out/Proof.lean"
+python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json  # 退出码 1，copy_aliases_parent
+```
+
+[离线工具](tools/check_lifetime.py)对每次判定进行 Lean 内核复验。通过、业务拒绝分别返回 0 和 1，
+输入格式错误、证书错配或重放失败返回 2。[Lifetime.sound](DLPack/Lifetime.lean)要求串行完整记录、可信的存储标识、
+内容不变的完整数组、非空释放回调和同步清理。采集器、外部字节核对及原生代码的内存安全仍需信任。
+详见[事件格式和复采步骤](docs/lifetime.zh-CN.md)。
 
 ## 遗漏转置
 
@@ -92,7 +121,7 @@ lake build
 scripts/check.sh
 python3.13 -m venv .venv
 .venv/bin/python -m pip install --only-binary=:all: -r requirements-numpy.txt
-PYTHON=.venv/bin/python scripts/check.sh --numpy
+PYTHON=.venv/bin/python scripts/check.sh --numpy  # 需要 Linux、cc 和 CPython 头文件
 .venv/bin/python tools/capture_numpy.py | cmp - examples/numpy/transpose.json
 .venv/bin/python tools/capture_numpy.py --stale | cmp - examples/numpy/stale.json
 ```
@@ -102,3 +131,8 @@ PYTHON=.venv/bin/python scripts/check.sh --numpy
 [版本化胶囊测试](tests/handoff_differential.py)另测 56 次真实传递，其中 28 次正确、28 次故意漏转置，
 覆盖只读与可写来源。逐项核对 504 对地址并重放全部 56 份证明。即使布尔数组的 9 个值全是 `True`，
 也能检出其中 6 个地址错误。详见[交接协议](docs/protocol.md#handoff)和[证明导读](docs/proofs.md#5-follow-the-same-capsule)。
+
+[生命周期实测](tests/lifetime_differential.py)遍历四个数组句柄与一个胶囊的全部 120 种销毁顺序，
+每种顺序测试四个适配器版本。内核复验 480 次 NumPy 执行，含 360 次故障注入，7,680 个实测整数均一致。
+[独立离线模型](tests/lifetime_model.py)另对照 16,105 条短轨迹与 2,772 条实测轨迹及其变体，
+核对首个失败事件的位置和具体原因。

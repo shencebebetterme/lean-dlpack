@@ -19,6 +19,7 @@ import Main
 #print axioms DLPack.Capsule.closed_iff_counts
 #print axioms DLPack.Capsule.at_most_once
 #print axioms DLPack.Capsule.failure_at
+#print axioms DLPack.Lifetime.sound
 
 open Lean in
 run_cmd do
@@ -36,7 +37,7 @@ run_cmd do
               throwError "unexpected axiom {dep} in {info.name}"
           total := total + 1
   for mod in [`DLPack.Layout, `DLPack.Compare, `DLPack.Transpose, `DLPack.Slice,
-      `DLPack.Capsule, `DLPack.Descriptor, `DLPack.Exchange, `DLPack.Handoff, `DLPack.Export, `DLPack, `Main] do
+      `DLPack.Capsule, `DLPack.Lifetime, `DLPack.Descriptor, `DLPack.Exchange, `DLPack.Handoff, `DLPack.Export, `DLPack, `Main] do
     unless modules.contains mod do throwError "missed module {mod}"
   if total == 0 then throwError "no theorems imported"
   logInfo m!"Checked {total} theorem dependencies including private and generated declarations"

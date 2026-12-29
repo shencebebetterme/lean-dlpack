@@ -182,3 +182,9 @@ is the maximum over all requests.
 | 0 | All requests succeeded. Also used by `--help` and an empty input stream. |
 | 1 | At least one rejected request, no input errors. |
 | 2 | Malformed input, command usage or file I/O error. |
+
+## Observed CPU lifetimes
+
+For distinct borrowed handles, views and copies, use the separate
+[`dlpack.cpu.lifetime.v1` event format](lifetime.md). This path binds the
+producer's actual callback observations to the complete handoff history.
