@@ -1,0 +1,84 @@
+{
+  "mode": "handoff",
+  "allocation_bytes": 72,
+  "header": {
+    "before": "dltensor_versioned",
+    "version": [
+      1,
+      0
+    ],
+    "device": [
+      1,
+      0
+    ],
+    "flags": 0,
+    "after": "used_dltensor_versioned"
+  },
+  "source": {
+    "shape": [
+      6,
+      6
+    ],
+    "strides": [
+      6,
+      1
+    ],
+    "data_offset": 0,
+    "byte_offset": 0,
+    "dtype": {
+      "code": 0,
+      "bits": 16,
+      "lanes": 1
+    }
+  },
+  "exported": {
+    "shape": [
+      3,
+      3
+    ],
+    "strides": [
+      -2,
+      12
+    ],
+    "data_offset": 22,
+    "byte_offset": 0,
+    "dtype": {
+      "code": 0,
+      "bits": 16,
+      "lanes": 1
+    }
+  },
+  "candidate": {
+    "shape": [
+      3,
+      3
+    ],
+    "strides": [
+      -2,
+      12
+    ],
+    "data_offset": 22,
+    "byte_offset": 0,
+    "dtype": {
+      "code": 0,
+      "bits": 16,
+      "lanes": 1
+    }
+  },
+  "slices": [
+    {
+      "first": 1,
+      "count": 3,
+      "step": 2
+    },
+    {
+      "first": 5,
+      "count": 3,
+      "step": -2
+    }
+  ],
+  "order": [
+    1,
+    0
+  ]
+}

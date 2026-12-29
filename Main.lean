@@ -79,6 +79,7 @@ def tensorFault (name : String) (t : Tensor) (capacity : Nat) (e : Fault) : Verd
 inductive Request
   | inspect (t : Tensor) (capacity : Nat) (indices : List Coord)
   | compare (x : Exchange)
+  | handoff (h : Handoff)
   | trace (cb allow : Bool) (events : List Capsule.Event)
 
 def readInspection (x : Json) : Except String Request := do
@@ -97,25 +98,44 @@ def inspectTensor (t : Tensor) (capacity : Nat) (indices : List Coord) : Verdict
     addresses := addresses.push (t.view.address ix)
   return accept (layout t.view ++ [("addresses", toJson addresses)])
 
-def readComparison (x : Json) : Except String Request := do
-  keys x ["mode", "allocation_bytes", "source", "candidate", "slices", "order"]
+def readExchange (x : Json) (target : String) : Except String Exchange := do
   let capacity : Nat ← field x "allocation_bytes"
   let s ← readTensor x "source"
-  let t ← readTensor x "candidate"
+  let t ← readTensor x target
   let order : List Nat ← optional x "order" (List.range s.dimensions.length)
   let slices ← if (← x.getObj?).contains "slices" then do
       let raw : List Json ← field x "slices"
       raw.mapM parseSlice
     else pure (s.dimensions.map (fun a => Slice.mk 0 a.extent 1))
-  return .compare ⟨s, t, capacity, slices, order⟩
+  return ⟨s, t, capacity, slices, order⟩
 
-def compareTensor (x : Exchange) : Verdict :=
+def readComparison (x : Json) : Except String Request := do
+  keys x ["mode", "allocation_bytes", "source", "candidate", "slices", "order"]
+  return .compare (← readExchange x "candidate")
+
+def readName : String → Except String CapsuleName
+  | "dltensor_versioned" => pure .fresh
+  | "used_dltensor_versioned" => pure .used
+  | _ => throw "expected a versioned capsule name"
+
+def readHandoff (x : Json) : Except String Request := do
+  keys x ["mode", "allocation_bytes", "source", "exported", "candidate", "slices", "order", "header"]
+  let hdr ← x.getObjVal? "header"
+  keys hdr ["before", "after", "version", "device", "flags"]
+  let version : List Nat ← field hdr "version"
+  let device : List Nat ← field hdr "device"
+  if version.length ≠ 2 || device.length ≠ 2 then throw "version and device must be pairs"
+  let header : Header := ⟨← readName (← field hdr "before"), ← readName (← field hdr "after"),
+    version, device, ← field hdr "flags"⟩
+  return .handoff ⟨header, ← readExchange x "exported", ← readTensor x "candidate"⟩
+
+def compareTensor (x : Exchange) (srcName := "source") (dstName := "candidate") : Verdict :=
   let fields := [("expected", Json.mkObj (layout x.expected)),
     ("candidate", Json.mkObj (layout x.candidate.view))]
   match x.check with
   | none => accept fields
-  | some (.source err) => tensorFault "source" x.source x.capacity err
-  | some (.candidate err) => tensorFault "candidate" x.candidate x.capacity err
+  | some (.source err) => tensorFault srcName x.source x.capacity err
+  | some (.candidate err) => tensorFault dstName x.candidate x.capacity err
   | some .dtype => reject "dtype_mismatch"
   | some .invalidSlice => reject "invalid_slice"
   | some .permutation => reject "invalid_permutation"
@@ -124,6 +144,24 @@ def compareTensor (x : Exchange) : Verdict :=
     reject "address_mismatch" (fields ++
       [("index", toJson ix), ("expected_address", toJson (x.expected.address ix)),
        ("candidate_address", toJson (x.candidate.view.address ix))])
+
+def Verdict.atStage (v : Verdict) (stage : String) : Verdict :=
+  {v with fields := ("stage", toJson stage) :: v.fields}
+
+def checkHandoff (h : Handoff) : Verdict :=
+  let layouts := [("expected", Json.mkObj (layout h.plan.expected)),
+    ("exported", Json.mkObj (layout h.plan.candidate.view)),
+    ("candidate", Json.mkObj (layout h.received.view))]
+  match h.check with
+  | none => accept layouts
+  | some .header => (reject "unsupported_header").atStage "header"
+  | some (.delivery _) => (compareTensor h.delivery "exported" "candidate").atStage "delivery"
+  | some (.plan (.address ix)) =>
+    (reject "address_mismatch" (layouts ++
+      [("index", toJson ix), ("expected_address", toJson (h.plan.expected.address ix)),
+       ("exported_address", toJson (h.plan.candidate.address ix)),
+       ("candidate_address", toJson (h.received.address ix))])).atStage "plan"
+  | some (.plan _) => (compareTensor h.plan "source" "exported").atStage "plan"
 
 open Capsule
 
@@ -171,7 +209,7 @@ def traceCapsule (cb allow : Bool) (events : List Event) : Verdict := Id.run do
     let fields := [("phase", toJson (phaseName finish)), ("complete", toJson final),
       ("consumes", toJson (events.count .consume)), ("releases", toJson (events.count .dropOwner)),
       ("deleter_calls", toJson (events.count .deleter))]
-    if !final && !allow then return reject "unfinished" fields
+    if !(Result.ok finish).accepted allow then return reject "unfinished" fields
     return accept fields
 
 def parse (str : String) : Except String Request := do
@@ -180,8 +218,9 @@ def parse (str : String) : Except String Request := do
   match mode with
   | "inspect" => readInspection x
   | "compare" => readComparison x
+  | "handoff" => readHandoff x
   | "capsule" => readHistory x
-  | _ => throw "mode must be inspect, compare or capsule"
+  | _ => throw "mode must be inspect, compare, handoff or capsule"
 
 def write (str : String) : IO UInt32 := do
   match parse str with
@@ -189,6 +228,7 @@ def write (str : String) : IO UInt32 := do
     let v := match request with
       | .inspect t cap indices => inspectTensor t cap indices
       | .compare x => compareTensor x
+      | .handoff h => checkHandoff h
       | .trace cb allow events => traceCapsule cb allow events
     IO.println v.json.compress
     return if v.valid then 0 else 1
@@ -202,7 +242,8 @@ def emit (str : String) : IO UInt32 := do
     let src := match request with
       | .inspect t cap indices => Export.inspection t cap indices
       | .compare x => Export.comparison x
-      | .trace cb _ events => Export.history cb events
+      | .handoff h => Export.handoff h
+      | .trace cb allow events => Export.history cb events allow
     IO.print src
     return 0
   | .error msg =>
@@ -211,7 +252,7 @@ def emit (str : String) : IO UInt32 := do
 
 def usage : String :=
   "Usage: dlpack-check [FILE] | dlpack-check --emit-lean FILE\nRead one JSON object from FILE or JSON lines from stdin.\n" ++
-  "Modes: inspect, compare, capsule. See examples/ for inputs.\n" ++
+  "Modes: inspect, compare, handoff, capsule. See examples/ for inputs.\n" ++
   "Exit 0 on success, 1 for a rejected request, 2 for invalid input."
 
 end Driver

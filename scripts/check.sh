@@ -16,6 +16,8 @@ lake env leanchecker DLPack Main
 "$PYTHON" -W error tests/test_cli.py
 "$PYTHON" -W error tests/test_capsules.py
 "$PYTHON" -W error tests/test_certificates.py
+"$PYTHON" -W error tests/test_handoff.py
 if [[ ${1:-} == --numpy ]]; then
     "$PYTHON" -W error tests/numpy_diff.py
+    "$PYTHON" -W error tests/handoff_differential.py
 fi

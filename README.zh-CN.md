@@ -11,6 +11,34 @@
 | 覆盖全部读取的最小字节区间 | [0, 18) | [0, 18) | [0, 18) |
 | 坐标 [1, 0] 的起始字节 | 6 | **2** | **6** |
 
+## 复验真实 NumPy 交接
+
+[记录](examples/numpy/transpose.json)同时保留了源数组、实际胶囊里的描述符和 NumPy 接收后的视图。
+约定变换是 `source[1::2, 5::-2].T`。[反例](examples/numpy/stale.json)故意让生产者漏掉转置，
+NumPy 忠实地接收了错误视图。两个 3 × 3 视图都从字节 22 开始，读取区间都是 [14, 72)。
+在 `[1,0]` 处应读字节 **18**，胶囊和接收方却都指向字节 **46**。
+
+```sh
+lake build
+p=examples/numpy
+python3 tools/check_transfer.py --verify-lean "$p/transpose.lean" "$p/transpose.json"
+python3 tools/check_transfer.py --verify-lean "$p/stale.lean" "$p/stale.json"  # 退出码 1
+python3 tools/check_transfer.py --emit-lean "$p/transpose.json" > /tmp/Transfer.lean
+```
+
+该入口只需 Python 标准库及 Lean，支持全部四种模式。通过返回 0，证明拒绝返回 1，
+输入错误、证书错配或证明重放失败返回 2。`--verify-lean` 对比含原始 JSON 摘要的整份证书，
+只将重新生成的代码交给 Lean。即使只在 JSON 末尾加一个换行，旧证书也会被拒绝。
+
+[Handoff.same_reads](DLPack/Handoff.lean)证明任意合法选取位置的三方地址相同，
+每个字节在界内，且在任意共同内存快照上读取结果相同。
+[Handoff.stale](examples/numpy/stale.lean)证明错误视图原样传到了接收方。
+`Handoff.changed` 单独识别由传递造成的地址变化。
+[记录器](tools/capture_numpy.py)只检查自己构造的 NumPy 固定样例，在交接前复制同一个版本化胶囊的元数据。
+这里限定 DLPack 1.0、CPU 设备 0 和零拷贝，允许只读标志。
+需要信任主机给出的共同分配区、记录结果、JSON 解析及外部摘要核对。内核从类型化描述符开始验证，
+仅观察胶囊改名无法证明最终释放。
+
 ## 先运行示例
 
 安装 [Elan](https://github.com/leanprover/elan) 后即可构建。项目固定为 Lean 4.35.0，无额外 Lake 依赖。
@@ -29,6 +57,7 @@ lake build
 |---|---|---|
 | `inspect` | 所有位置的读取是否都落在给定缓冲区内 | [倒序视图](examples/reverse.json)、[起点越界](examples/underflow.json) |
 | `compare` | 切片和轴置换后，两个视图对每个逻辑坐标是否读取相同字节 | [正确变换](examples/sliced-transpose.json)、[漏做转置](examples/square.json) |
+| `handoff` | 约定变换、版本化胶囊和独立接收视图是否一致 | [正确交接](examples/numpy/transpose.json)、[漏掉转置](examples/numpy/stale.json) |
 | `capsule` | 单个胶囊的所有权转移和回调顺序是否满足模型要求 | [正常接收](examples/adopted.json)、[重复回调](examples/duplicate-release.json) |
 
 可传入一个 JSON 文件，也可以从标准输入逐行读取 JSON。正常通过、模型拒绝和输入错误的退出码分别为 0、1、2。多行取最大退出码。
@@ -40,7 +69,7 @@ lake build
 .lake/build/bin/dlpack-check --emit-lean examples/sliced-transpose.json | lake env lean --stdin
 ```
 
-第一份证书证明同一合法坐标对应两个不同的地址。第二份证明切片转置后每个位置都与源视图对应。还可传入 `inspect` 和 `capsule` 的输入文件。Lean 从证书中的元数据字面量开始检查，使用前请确认它们与期望的输入相符。
+第一份证书证明同一合法坐标对应两个不同的地址。第二份证明切片转置后每个位置都与源视图对应。原生导出器还支持 `inspect`、`handoff` 和 `capsule`。收到外部证书时请使用 `tools/check_transfer.py --verify-lean` 绑定原始字节。直接运行外来的 Lean 文件会略过原始输入检查，也可能执行其中的任意命令。
 
 ## 证明边界
 
@@ -57,6 +86,12 @@ scripts/check.sh
 python3.13 -m venv .venv
 .venv/bin/python -m pip install --only-binary=:all: -r requirements-numpy.txt
 PYTHON=.venv/bin/python scripts/check.sh --numpy
+.venv/bin/python tools/capture_numpy.py | cmp - examples/numpy/transpose.json
+.venv/bin/python tools/capture_numpy.py --stale | cmp - examples/numpy/stale.json
 ```
 
 基础检查依赖 Lean 及 Python 3.10 以上版本。它审计公理、运行 `leanchecker` 并核对 5,253 组边界、3,366 组视图变换和 15,624 组短事件轨迹配置。可选的 NumPy 2.2.3 检查实际导出及接收 910 个胶囊，覆盖 14 种数据类型、10,780 个地址。检查会观察胶囊改名及 NumPy 接收的视图，不会拦截或调用原生析构回调。
+
+[版本化胶囊测试](tests/handoff_differential.py)另测 56 次真实传递，其中 28 次正确、28 次故意漏转置，
+覆盖只读与可写来源。逐项核对 504 对地址并重放全部 56 份证明。即使布尔数组的 9 个值全是 `True`，
+也能检出其中 6 个地址错误。详见[交接协议](docs/protocol.md#handoff)和[证明导读](docs/proofs.md#5-follow-the-same-capsule)。

@@ -42,6 +42,12 @@ inductive Result
   | failed (atIndex : Nat) (before : Phase)
   deriving Repr, DecidableEq
 
+/-- The caller may explicitly permit a valid but unfinished prefix. -/
+def Result.accepted (r : Result) (allowPrefix : Bool) : Bool :=
+  match r with
+  | .failed .. => false
+  | .ok finish => finish == .closed || allowPrefix
+
 def run (cb : Bool) (s : Phase) : List Event → Result
   | [] => .ok s
   | e :: es =>

@@ -61,7 +61,45 @@ before a reported failure is valid and that the next event is disallowed.
 These are safety properties over supplied histories. They do not force a
 program to finish, produce a truthful trace or actually free a buffer.
 
+## 5. Follow the same capsule
+
+[Handoff.check_iff](../DLPack/Handoff.lean) combines a CPU header check
+with two independent transfers over a common allocation. One checks the
+requested crop and permutation against the recorded DLTensor. The other
+compares the DLTensor to the actual received view. `delivery_expected` proves
+that the identity comparison indeed leaves the recorded layout unchanged.
+`same_reads` composes the two results for each selected coordinate and each
+byte of its element on arbitrary shared read-only memory. No sampled values
+or address equalities are assumed as premises. The successful concrete
+[certificate](../examples/numpy/transpose.lean) discharges the decision.
+
+`stale` proves that a failed transform at the reported index reached the
+consumer unchanged. `changed` proves a discrepancy between the DLTensor
+and consumer when delivery itself fails. In the [recorded fault](../examples/numpy/stale.lean),
+`[1,0]` should select source `[1,3]`, byte 18. Omitting the transpose selects
+`[3,5]`, byte 46, in both the capsule and receiver. The injected error belongs
+to the producer's choice of view. The NumPy consumer preserved it correctly.
+
+The [recorder](../tools/capture_numpy.py) holds the live NumPy capsule,
+validates its version before reading the header, copies shape, strides,
+dtype and allocation-relative offsets, and hands that same capsule to
+`numpy.from_dlpack(copy=False)`. It never accepts an external pointer,
+reads tensor data via ctypes or calls the deleter. This experiment trusts
+the local CPython/NumPy ABI, shared allocation and metadata capture.
+[56 tests](../tests/handoff_differential.py) check each coordinate against
+independent NumPy one-element views, including equal Boolean values at
+different addresses. Name observations do not prove release or concurrency
+properties.
+
 ## Replay your own transfer
+
+Use `python3 tools/check_transfer.py --verify-lean PROOF FILE` for supplied
+proofs. The CLI snapshots the input bytes once, computes the external digest,
+regenerates typed source and matches the entire supplied file before sending
+its own proof to Lean. The final example checks that the native exit status
+agrees with `Evidence.verdict`. Trust the parser, typed exporter and digest
+comparison. Lean proves arithmetic and policy over the decoded values.
+The digest does not authenticate the origin of a record.
 
 The [typed request](../DLPack/Exchange.lean) includes both normalized
 descriptors, the common allocation size, a slice per axis and an axis order.

@@ -58,8 +58,8 @@ must first be normalized into explicit element strides. The supported
 
 Opaque handles, packed or padded sub-byte types and other code/width pairs
 are outside this profile. The adapter assumes CPU memory and the supported
-native-endian representation. It does not read device, version, copy, or
-alignment fields.
+native-endian representation. Only `handoff` checks a separate device,
+version and flags record. No mode verifies native alignment.
 
 ## Inspect
 
@@ -98,6 +98,38 @@ on singleton axes and all addresses of an empty view are unobservable.
 The `address_mismatch` result provides an output `index` and its
 `expected_address` and `candidate_address`.
 
+## Handoff
+
+`mode: "handoff"` uses the fields of `compare` plus an `exported` tensor
+and a `header`. Together, `source`, `slices` and `order` describe the intended
+transform. `exported` records the DLTensor inside the fresh capsule.
+`candidate` is the independently captured consumer layout over the same
+allocation. See [the full request](../examples/numpy/transpose.json).
+
+| Header field | Supported values |
+|---|---|
+| `before`, `after` | `dltensor_versioned` followed by `used_dltensor_versioned` |
+| `version` | `[1,0]` for this fixed NumPy DLPack 1.0 profile |
+| `device` | `[1,0]` for CPU device 0 |
+| `flags` | 0 or 1, allowing read-only views and refusing copied or unknown flags |
+
+Three checks determine the reported failure `stage`, in order.
+
+1. `header` checks the observations above. Unsupported version, device,
+   flag or name transition produces `unsupported_header`. An unknown name
+   outside the two-name vocabulary fails parsing.
+2. `delivery` compares the capsule and receiver with an identity transform.
+   It validates both descriptors over `allocation_bytes`. On address
+   mismatch, `expected_address` refers to the capsule.
+3. `plan` compares the intended transform with the observed capsule. An
+   address mismatch includes `expected_address`, `exported_address` and
+   `candidate_address`. Successful delivery guarantees that the latter two
+   agree, even when singleton-axis strides differ.
+
+This profile records a versioned CPU handoff. The general `compare` mode
+also accepts normalized legacy layouts. Ownership histories have their own
+`capsule` mode.
+
 ## Capsule
 
 Use `mode` equal to `capsule`, a Boolean `has_deleter` and an `events` array.
@@ -126,10 +158,18 @@ release obligation is modeled.
 The alternative invocation `dlpack-check --emit-lean FILE` emits Lean source
 on standard output. Exit 0 means the source was generated, even for an
 invalid layout. A malformed request produces exit 2 and no source. The
-generated theorem states the typed decision. In `capsule` mode it covers
-the underlying transition result, so an unfinished trace is a valid prefix
-independently of whether the CLI flag allows it. See the
-[replay guide](proofs.md#replay-your-own-transfer).
+generated program proves both the underlying decision and the Boolean
+verdict, including `allow_prefix` and the validity of inspection queries.
+
+For a single raw document use `python3 tools/check_transfer.py FILE`.
+This standard-library wrapper checks the proof even when returning JSON.
+`--emit-lean` returns the deterministic proof, `--verify-lean PROOF` compares
+the complete supplied bytes and replays only regenerated code. Both flags
+preserve verdict exits 0 and 1. Malformed input, duplicate keys, noninteger
+numbers, certificate mismatch or replay failure return 2 with a diagnostic
+on stderr and empty stdout. A SHA-256 header binds exact request bytes
+through the external verifier. Whitespace changes invalidate the binding.
+See the [replay guide](proofs.md#replay-your-own-transfer).
 
 ## Exit status
 
