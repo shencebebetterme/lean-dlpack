@@ -1,17 +1,24 @@
 # Lean DLPack
 
-[中文](README.zh-CN.md) · [JSON protocol and assumptions](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
+[中文](README.zh-CN.md) · [JSON protocol and assumptions](docs/protocol.md) · [Proof guide](docs/proofs.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
-**Both arrays fit in 18 bytes. Did the consumer get the transpose?** A square
-matrix can keep its dimensions, buffer and first element while its axes get
-mixed up. This Lean 4 checker finds the first active stride disagreement and
-prints a coordinate you can check by hand.
+Verify a DLPack tensor handoff from a producer to a consumer. Lean compares shapes, element types, byte offsets and strides, proves when corresponding coordinates read the same addresses and identifies a mismatching coordinate on failure.
 
-| 3 × 3 signed 16-bit tensor | Input | Expected transpose | Faulty export |
-|---|---:|---:|---:|
-| Strides in elements | (3, 1) | (1, 3) | (3, 1) |
-| Touched byte hull | [0, 18) | [0, 18) | [0, 18) |
-| Start of element [1, 0] | 6 | **2** | **6** |
+[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-dlpack)
+
+## What Lean establishes
+
+* [The bounds check](DLPack/Descriptor.lean) is necessary and sufficient for every logical element of a supported descriptor to fit. On failure the access witness is in shape and its bytes extend beyond the allocation. Signed and zero strides, vector lanes, empty arrays and rank-zero tensors are covered.
+* [The comparison](DLPack/Compare.lean) is complete for affine address equality. Only the base and strides of axes with more than one element matter for a nonempty view. [Slicing](DLPack/Slice.lean) supports positive and negative steps. [Transposition](DLPack/Transpose.lean) supports arbitrary axis permutations.
+* [The ownership model](DLPack/Capsule.lean) allows either destructor order. Valid prefixes permit at most one consumer and one callback. Every closed history invokes a non-null deleter exactly once, with zero callbacks when absent.
+
+DLPack carries no allocation length. A trusted host supplies the common base
+and extent, CPU device and native-endian interpretation. Two descriptors
+sharing an address map may still alias, and the checker gives no permission to
+write. Proofs start after metadata or event decoding. They do not verify an
+actual pointer, implementation of a destructor, device streams or concurrent use.
+See the pinned [DLPack v1.4 header](https://github.com/dmlc/dlpack/blob/v1.4/include/dlpack/dlpack.h)
+and [Python capsule protocol](https://dmlc.github.io/dlpack/latest/python_spec.html).
 
 ## Verify an actual NumPy handoff
 
@@ -46,6 +53,19 @@ capsule NumPy consumes, exclusively for its own local fixtures. Trust the
 host's allocation and observations, the JSON adapter and external digest
 comparison. The kernel starts at typed descriptors. Capsule renaming alone
 does not establish eventual release.
+
+## A missing transpose
+
+**Both arrays fit in 18 bytes. Did the consumer get the transpose?** A square
+matrix can keep its dimensions, buffer and first element while its axes get
+mixed up. This Lean 4 checker finds the first active stride disagreement and
+prints a coordinate you can check by hand.
+
+| 3 × 3 signed 16-bit tensor | Input | Expected transpose | Faulty export |
+|---|---:|---:|---:|
+| Strides in elements | (3, 1) | (1, 3) | (3, 1) |
+| Touched byte hull | [0, 18) | [0, 18) | [0, 18) |
+| Start of element [1, 0] | 6 | **2** | **6** |
 
 ## Run the example
 
@@ -88,19 +108,6 @@ at **every** index of the transformed view. The native exporter also handles
 to verify a supplied certificate against the original bytes. Running foreign
 Lean code directly can execute commands and skips the external comparison.
 
-## What Lean establishes
-
-* [The bounds check](DLPack/Descriptor.lean) is necessary and sufficient for every logical element of a supported descriptor to fit. On failure the access witness is in shape and its bytes extend beyond the allocation. Signed and zero strides, vector lanes, empty arrays and rank-zero tensors are covered.
-* [The comparison](DLPack/Compare.lean) is complete for affine address equality. Only the base and strides of axes with more than one element matter for a nonempty view. [Slicing](DLPack/Slice.lean) supports positive and negative steps. [Transposition](DLPack/Transpose.lean) supports arbitrary axis permutations.
-* [The ownership model](DLPack/Capsule.lean) allows either destructor order. Valid prefixes permit at most one consumer and one callback. Every closed history invokes a non-null deleter exactly once, with zero callbacks when absent.
-
-DLPack carries no allocation length. A trusted host supplies the common base
-and extent, CPU device and native-endian interpretation. Two descriptors
-sharing an address map may still alias, and the checker gives no permission to
-write. Proofs start after metadata or event decoding. They do not verify an
-actual pointer, implementation of a destructor, device streams or concurrent use.
-See the pinned [DLPack v1.4 header](https://github.com/dmlc/dlpack/blob/v1.4/include/dlpack/dlpack.h)
-and [Python capsule protocol](https://dmlc.github.io/dlpack/latest/python_spec.html).
 
 ## Reproduce locally
 

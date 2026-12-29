@@ -1,15 +1,18 @@
 # Lean DLPack · DLPack 张量视图
 
-[English](README.md) · [输入协议与前提](docs/protocol.md) · [定理导读](docs/proofs.md) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
+[English](README.md) · [输入协议与前提](docs/protocol.md) · [定理导读](docs/proofs.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
-**两个张量都能放进 18 字节，怎么判断接收方拿到的是转置矩阵？**
-对一个 3 × 3 的有符号 16 位整数矩阵，即使导出时漏掉转置，形状、存储空间和第一个元素仍然完全相同。验证器会指出一处可以手算的差异。
+验证 DLPack 张量从生产者到消费者的交接。Lean 核对形状、元素类型、字节偏移和步长，证明对应坐标何时读取相同地址，并在不一致时定位出错坐标。
 
-| 比较项 | 原矩阵 | 预期转置 | 错误导出 |
-|---|---:|---:|---:|
-| 步长，单位为元素 | (3, 1) | (1, 3) | (3, 1) |
-| 覆盖全部读取的最小字节区间 | [0, 18) | [0, 18) | [0, 18) |
-| 坐标 [1, 0] 的起始字节 | 6 | **2** | **6** |
+[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-dlpack)
+
+## 证明边界
+
+- [边界检查](DLPack/Descriptor.lean)对所支持的描述符给出充要判据，覆盖任意秩、负步长、零步长、向量元素、标量和空数组。访问越界时能给出合法的逻辑坐标及其越界的字节范围。
+- [视图比较](DLPack/Compare.lean)只需核对非空视图的基址和长度大于 1 的各轴步长，即可推断所有读取地址的关系。支持[正反切片](DLPack/Slice.lean)及[任意轴置换](DLPack/Transpose.lean)。
+- [胶囊模型](DLPack/Capsule.lean)支持两种析构顺序。合法前缀最多消费一次、回调一次。完整轨迹有非空析构回调时须调用一次，没有时调用零次。
+
+[DLPack v1.4 头文件](https://github.com/dmlc/dlpack/blob/v1.4/include/dlpack/dlpack.h)描述了缓冲区布局，但没有给出实际分配长度。调用者需提供可信的共同基址和容量，并确认 CPU 设备及本机字节序。地址一致不保证写入安全，零步长等情况可能有别名。证明从已解码的元数据和[胶囊事件](https://dmlc.github.io/dlpack/latest/python_spec.html)开始，未验证原始指针、析构函数实现、设备流或并发执行。
 
 ## 复验真实 NumPy 交接
 
@@ -38,6 +41,17 @@ python3 tools/check_transfer.py --emit-lean "$p/transpose.json" > /tmp/Transfer.
 这里限定 DLPack 1.0、CPU 设备 0 和零拷贝，允许只读标志。
 需要信任主机给出的共同分配区、记录结果、JSON 解析及外部摘要核对。内核从类型化描述符开始验证，
 仅观察胶囊改名无法证明最终释放。
+
+## 遗漏转置
+
+**两个张量都能放进 18 字节，怎么判断接收方拿到的是转置矩阵？**
+对一个 3 × 3 的有符号 16 位整数矩阵，即使导出时漏掉转置，形状、存储空间和第一个元素仍然完全相同。验证器会指出一处可以手算的差异。
+
+| 比较项 | 原矩阵 | 预期转置 | 错误导出 |
+|---|---:|---:|---:|
+| 步长，单位为元素 | (3, 1) | (1, 3) | (3, 1) |
+| 覆盖全部读取的最小字节区间 | [0, 18) | [0, 18) | [0, 18) |
+| 坐标 [1, 0] 的起始字节 | 6 | **2** | **6** |
 
 ## 先运行示例
 
@@ -71,13 +85,6 @@ lake build
 
 第一份证书证明同一合法坐标对应两个不同的地址。第二份证明切片转置后每个位置都与源视图对应。原生导出器还支持 `inspect`、`handoff` 和 `capsule`。收到外部证书时请使用 `tools/check_transfer.py --verify-lean` 绑定原始字节。直接运行外来的 Lean 文件会略过原始输入检查，也可能执行其中的任意命令。
 
-## 证明边界
-
-- [边界检查](DLPack/Descriptor.lean)对所支持的描述符给出充要判据，覆盖任意秩、负步长、零步长、向量元素、标量和空数组。访问越界时能给出合法的逻辑坐标及其越界的字节范围。
-- [视图比较](DLPack/Compare.lean)只需核对非空视图的基址和长度大于 1 的各轴步长，即可推断所有读取地址的关系。支持[正反切片](DLPack/Slice.lean)及[任意轴置换](DLPack/Transpose.lean)。
-- [胶囊模型](DLPack/Capsule.lean)支持两种析构顺序。合法前缀最多消费一次、回调一次。完整轨迹有非空析构回调时须调用一次，没有时调用零次。
-
-[DLPack v1.4 头文件](https://github.com/dmlc/dlpack/blob/v1.4/include/dlpack/dlpack.h)描述了缓冲区布局，但没有给出实际分配长度。调用者需提供可信的共同基址和容量，并确认 CPU 设备及本机字节序。地址一致不保证写入安全，零步长等情况可能有别名。证明从已解码的元数据和[胶囊事件](https://dmlc.github.io/dlpack/latest/python_spec.html)开始，未验证原始指针、析构函数实现、设备流或并发执行。
 
 ## 本地复核
 
