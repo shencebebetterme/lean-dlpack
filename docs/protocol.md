@@ -121,6 +121,16 @@ transition reports its `event_index`, `event` and preceding `phase`.
 The producer may retain its underlying array. Only the managed reference's
 release obligation is modeled.
 
+## Exporting a proof
+
+The alternative invocation `dlpack-check --emit-lean FILE` emits Lean source
+on standard output. Exit 0 means the source was generated, even for an
+invalid layout. A malformed request produces exit 2 and no source. The
+generated theorem states the typed decision. In `capsule` mode it covers
+the underlying transition result, so an unfinished trace is a valid prefix
+independently of whether the CLI flag allows it. See the
+[replay guide](proofs.md#replay-your-own-transfer).
+
 ## Exit status
 
 A file argument is read as one JSON document. With no argument, each

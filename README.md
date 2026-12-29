@@ -39,6 +39,19 @@ Three modes work offline using only normalized metadata. The CLI never dereferen
 Pass one file or pipe newline-delimited JSON. The highest exit status wins.
 Success is 0, rejection is 1, malformed input is 2.
 
+## Replay a disagreement as a theorem
+
+```sh
+.lake/build/bin/dlpack-check --emit-lean examples/square.json | lake env lean --stdin
+.lake/build/bin/dlpack-check --emit-lean examples/sliced-transpose.json | lake env lean --stdin
+```
+
+The first [certificate](docs/proofs.md#replay-your-own-transfer) proves
+two distinct offsets for a legal output index. The second proves equivalence
+at **every** index of the transformed view. The exporter also handles
+`inspect` and `capsule`. The kernel checks the typed input literals. Inspect
+them separately to confirm they match the intended metadata.
+
 ## What Lean establishes
 
 * [The bounds check](DLPack/Descriptor.lean) is necessary and sufficient for every logical element of a supported descriptor to fit. On failure the access witness is in shape and its bytes extend beyond the allocation. Signed and zero strides, vector lanes, empty arrays and rank-zero tensors are covered.

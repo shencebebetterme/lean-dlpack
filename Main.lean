@@ -76,11 +76,19 @@ def tensorFault (name : String) (t : Tensor) (capacity : Nat) (e : Fault) : Verd
     reject code (target ++ layout t.view ++ [("index", toJson ix),
       ("bytes", toJson [start, start + t.view.width]), ("allocation_bytes", toJson capacity)])
 
-def inspectTensor (x : Json) : Except String Verdict := do
+inductive Request
+  | inspect (t : Tensor) (capacity : Nat) (indices : List Coord)
+  | compare (x : Exchange)
+  | trace (cb allow : Bool) (events : List Capsule.Event)
+
+def readInspection (x : Json) : Except String Request := do
   keys x ["mode", "allocation_bytes", "tensor", "indices"]
   let capacity : Nat ← field x "allocation_bytes"
   let t ← readTensor x "tensor"
   let indices : List Coord ← optional x "indices" []
+  return .inspect t capacity indices
+
+def inspectTensor (t : Tensor) (capacity : Nat) (indices : List Coord) : Verdict := Id.run do
   if let some e := t.check capacity then return tensorFault "tensor" t capacity e
   let mut addresses := #[]
   for ix in indices do
@@ -89,7 +97,7 @@ def inspectTensor (x : Json) : Except String Verdict := do
     addresses := addresses.push (t.view.address ix)
   return accept (layout t.view ++ [("addresses", toJson addresses)])
 
-def compareTensor (x : Json) : Except String Verdict := do
+def readComparison (x : Json) : Except String Request := do
   keys x ["mode", "allocation_bytes", "source", "candidate", "slices", "order"]
   let capacity : Nat ← field x "allocation_bytes"
   let s ← readTensor x "source"
@@ -99,22 +107,23 @@ def compareTensor (x : Json) : Except String Verdict := do
       let raw : List Json ← field x "slices"
       raw.mapM parseSlice
     else pure (s.dimensions.map (fun a => Slice.mk 0 a.extent 1))
-  if let some e := s.check capacity then return tensorFault "source" s capacity e
-  if let some e := t.check capacity then return tensorFault "candidate" t capacity e
-  if s.dtype != t.dtype then return reject "dtype_mismatch"
-  unless Slice.valid s.view.axes slices do return reject "invalid_slice"
-  let sliced := s.view.crop slices
-  unless validOrder order sliced.axes.length do return reject "invalid_permutation"
-  let expected := sliced.transpose order
-  let fields := [("expected", Json.mkObj (layout expected)),
-    ("candidate", Json.mkObj (layout t.view))]
-  if expected.same t.view then return accept fields
-  if shape expected.axes != shape t.view.axes then return reject "shape_mismatch" fields
-  if let some ix := expected.difference? t.view then
-    return reject "address_mismatch" (fields ++
-      [("index", toJson ix), ("expected_address", toJson (expected.address ix)),
-       ("candidate_address", toJson (t.view.address ix))])
-  throw "inconsistent comparison status"
+  return .compare ⟨s, t, capacity, slices, order⟩
+
+def compareTensor (x : Exchange) : Verdict :=
+  let fields := [("expected", Json.mkObj (layout x.expected)),
+    ("candidate", Json.mkObj (layout x.candidate.view))]
+  match x.check with
+  | none => accept fields
+  | some (.source err) => tensorFault "source" x.source x.capacity err
+  | some (.candidate err) => tensorFault "candidate" x.candidate x.capacity err
+  | some .dtype => reject "dtype_mismatch"
+  | some .invalidSlice => reject "invalid_slice"
+  | some .permutation => reject "invalid_permutation"
+  | some .shapeMismatch => reject "shape_mismatch" fields
+  | some (.address ix) =>
+    reject "address_mismatch" (fields ++
+      [("index", toJson ix), ("expected_address", toJson (x.expected.address ix)),
+       ("candidate_address", toJson (x.candidate.view.address ix))])
 
 open Capsule
 
@@ -136,16 +145,26 @@ def phaseName : Phase → String
   | .shell => "shell"
   | .closed => "closed"
 
-def traceCapsule (x : Json) : Except String Verdict := do
+def readHistory (x : Json) : Except String Request := do
   keys x ["mode", "has_deleter", "events", "allow_prefix"]
   let cb : Bool ← field x "has_deleter"
   let allow : Bool ← optional x "allow_prefix" false
   let names : List String ← field x "events"
   if names.length > 4096 then throw "trace exceeds the CLI limit of 4096 events"
   let events ← names.mapM parseEvent
+  return .trace cb allow events
+
+def eventName : Event → String
+  | .consume => "consume"
+  | .read => "read"
+  | .dropCapsule => "drop_capsule"
+  | .dropOwner => "drop_owner"
+  | .deleter => "deleter"
+
+def traceCapsule (cb allow : Bool) (events : List Event) : Verdict := Id.run do
   match run cb .fresh events with
   | .failed k before =>
-    return reject "invalid_transition" [("event_index", toJson k), ("event", toJson names[k]?),
+    return reject "invalid_transition" [("event_index", toJson k), ("event", toJson (events[k]?.map eventName)),
       ("phase", toJson (phaseName before))]
   | .ok finish =>
     let final := finish == .closed
@@ -155,26 +174,43 @@ def traceCapsule (x : Json) : Except String Verdict := do
     if !final && !allow then return reject "unfinished" fields
     return accept fields
 
-def process (str : String) : Except String Verdict := do
+def parse (str : String) : Except String Request := do
   let x ← Json.parse str
   let mode : String ← field x "mode"
   match mode with
-  | "inspect" => inspectTensor x
-  | "compare" => compareTensor x
-  | "capsule" => traceCapsule x
+  | "inspect" => readInspection x
+  | "compare" => readComparison x
+  | "capsule" => readHistory x
   | _ => throw "mode must be inspect, compare or capsule"
 
 def write (str : String) : IO UInt32 := do
-  match process str with
-  | .ok v =>
+  match parse str with
+  | .ok request =>
+    let v := match request with
+      | .inspect t cap indices => inspectTensor t cap indices
+      | .compare x => compareTensor x
+      | .trace cb allow events => traceCapsule cb allow events
     IO.println v.json.compress
     return if v.valid then 0 else 1
   | .error msg =>
     IO.println (reject "input" [("message", toJson msg)]).json.compress
     return 2
 
+def emit (str : String) : IO UInt32 := do
+  match parse str with
+  | .ok request =>
+    let src := match request with
+      | .inspect t cap indices => Export.inspection t cap indices
+      | .compare x => Export.comparison x
+      | .trace cb _ events => Export.history cb events
+    IO.print src
+    return 0
+  | .error msg =>
+    IO.eprintln msg
+    return 2
+
 def usage : String :=
-  "Usage: dlpack-check [FILE]\nRead one JSON object from FILE or JSON lines from stdin.\n" ++
+  "Usage: dlpack-check [FILE] | dlpack-check --emit-lean FILE\nRead one JSON object from FILE or JSON lines from stdin.\n" ++
   "Modes: inspect, compare, capsule. See examples/ for inputs.\n" ++
   "Exit 0 on success, 1 for a rejected request, 2 for invalid input."
 
@@ -193,6 +229,9 @@ def main (args : List String) : IO UInt32 := do
       status := max result status
     return status
   | ["--help"] | ["-h"] => IO.println Driver.usage; return 0
+  | ["--emit-lean", path] =>
+    try Driver.emit (← IO.FS.readFile path)
+    catch e => IO.eprintln e; return 2
   | [path] =>
     try Driver.write (← IO.FS.readFile path)
     catch e => IO.eprintln e; return 2

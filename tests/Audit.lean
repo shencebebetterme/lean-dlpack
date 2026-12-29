@@ -8,6 +8,9 @@ import Main
 #print axioms DLPack.View.same_iff
 #print axioms DLPack.View.difference_witness
 #print axioms DLPack.View.crop_transpose_compare
+#print axioms DLPack.Exchange.check_iff
+#print axioms DLPack.Exchange.every_read
+#print axioms DLPack.Exchange.witness
 #print axioms DLPack.Capsule.closed_iff_counts
 #print axioms DLPack.Capsule.at_most_once
 #print axioms DLPack.Capsule.failure_at
@@ -28,7 +31,7 @@ run_cmd do
               throwError "unexpected axiom {dep} in {info.name}"
           total := total + 1
   for mod in [`DLPack.Layout, `DLPack.Compare, `DLPack.Transpose, `DLPack.Slice,
-      `DLPack.Capsule, `DLPack.Descriptor, `DLPack, `Main] do
+      `DLPack.Capsule, `DLPack.Descriptor, `DLPack.Exchange, `DLPack.Export, `DLPack, `Main] do
     unless modules.contains mod do throwError "missed module {mod}"
   if total == 0 then throwError "no theorems imported"
   logInfo m!"Checked {total} theorem dependencies including private and generated declarations"

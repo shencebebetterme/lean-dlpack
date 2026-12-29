@@ -61,6 +61,34 @@ before a reported failure is valid and that the next event is disallowed.
 These are safety properties over supplied histories. They do not force a
 program to finish, produce a truthful trace or actually free a buffer.
 
+## Replay your own transfer
+
+The [typed request](../DLPack/Exchange.lean) includes both normalized
+descriptors, the common allocation size, a slice per axis and an axis order.
+`Exchange.check_iff` connects the actual comparison decision to the
+descriptor, slicing, permutation and equivalence requirements.
+`Exchange.every_read` and `Exchange.witness` provide positive and negative
+evidence. To inspect one report before compiling it, use a fresh directory.
+
+```sh
+out=$(mktemp -d)
+.lake/build/bin/dlpack-check --emit-lean examples/square.json > "$out/Evidence.lean"
+cat "$out/Evidence.lean"
+lake env lean -DwarningAsError=true "$out/Evidence.lean"
+```
+
+In the last theorem change the claimed candidate address from 6 to 2.
+Lean rejects that comparison. The [regression test](../tests/test_certificates.py)
+does this automatically and checks that the failed proposition evaluated
+to false. It replays 26 reports, including a 4,096-event history.
+
+The [exporter](../DLPack/Export.lean) writes typed numeric literals and
+constructor names. It uses `decide +kernel` for concrete facts. Compare
+those literals with the intended inputs before relying on the result.
+The proof does not authenticate a JSON document or the process that measured
+a pointer or emitted an event. Kernel replay of a large report can require
+more resources than a normal CLI check.
+
 ## Proof checks and external observations
 
 Run `scripts/check.sh` to compile, check [examples](../tests/Examples.lean),

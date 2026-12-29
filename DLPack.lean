@@ -1,2 +1,3 @@
+import DLPack.Exchange
 import DLPack.Capsule
-import DLPack.Descriptor
+import DLPack.Export

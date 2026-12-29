@@ -33,6 +33,15 @@ lake build
 
 可传入一个 JSON 文件，也可以从标准输入逐行读取 JSON。正常通过、模型拒绝和输入错误的退出码分别为 0、1、2。多行取最大退出码。
 
+## 对自己的数据生成和重放 Lean 证明
+
+```sh
+.lake/build/bin/dlpack-check --emit-lean examples/square.json | lake env lean --stdin
+.lake/build/bin/dlpack-check --emit-lean examples/sliced-transpose.json | lake env lean --stdin
+```
+
+第一份证书证明同一合法坐标对应两个不同的地址。第二份证明切片转置后每个位置都与源视图对应。还可传入 `inspect` 和 `capsule` 的输入文件。Lean 从证书中的元数据字面量开始检查，使用前请确认它们与期望的输入相符。
+
 ## 证明边界
 
 - [边界检查](DLPack/Descriptor.lean)对所支持的描述符给出充要判据，覆盖任意秩、负步长、零步长、向量元素、标量和空数组。访问越界时能给出合法的逻辑坐标及其越界的字节范围。
