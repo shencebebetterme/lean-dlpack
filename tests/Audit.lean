@@ -20,6 +20,7 @@ import Main
 #print axioms DLPack.Capsule.at_most_once
 #print axioms DLPack.Capsule.failure_at
 #print axioms DLPack.Lifetime.sound
+#print axioms DLPack.Lifetime.check_iff
 
 open Lean in
 run_cmd do

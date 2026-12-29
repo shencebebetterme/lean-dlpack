@@ -32,7 +32,7 @@ of the event list. Metrics summarize the entire recording, including events afte
 | Exit | Meaning |
 |---|---|
 | 0 | The kernel checked the verdict and derived `SafeBatch`. |
-| 1 | The kernel checked the precise failure. A valid refusal certificate retains this exit status. |
+| 1 | The kernel checked the precise failure and proved `¬ SafeBatch sample`. Replaying a refusal retains this exit status. |
 | 2 | Malformed input, certificate mismatch, I/O failure or replay error. |
 
 `--write` requires a fresh filename. All modes regenerate typed data using only fixed constructors,
@@ -41,6 +41,7 @@ proof with `lean --trust=0` and `decide +kernel`. `--verify` compares the comple
 including the SHA-256 digest of the raw JSON. Only regenerated code is passed to Lean.
 A different path is fine. An added newline invalidates the old proof.
 The digest, JSON decoding and report metrics are external to the theorem.
+Regenerate earlier refusal certificates that lack the `conclusion` theorem.
 
 ## Event format
 
@@ -100,15 +101,26 @@ using the remaining borrow at that event.
 In [Lifetime.lean](../DLPack/Lifetime.lean), `Prefix` is preserved at every cut in the
 accepted history. Each storage label must come from an issued handle ID. Aliases
 inherit that label and copies introduce a fresh one. Once the callback has fired,
-a new borrow cannot arise from a live source. This gives three useful consequences.
+a new borrow cannot arise from a live source. The public result covers the following events.
 
-1. `Safe.access` places the source of every read, copy and alias between a unique grant
+1. `Safe.beforeDestroy` places either import outcome before shell destruction.
+   `Safe.rename` requires a used shell exactly when adoption has already occurred.
+2. `Safe.access` places the source of every read, copy and alias between a unique grant
    and its future drop. Access to storage 0 lies after adoption and before release.
-2. `Safe.once`, `Safe.noEarly` and `Safe.prompt` give exactly one callback. All borrowed
-   handles in the **entire** trace were dropped before it. No intervening event is
-   allowed when the obligation becomes due.
-3. `Safe.fresh` separates the new copy from every earlier allocation. `Safe.values`
-   checks each recorded snapshot. Equal snapshots alone cannot establish separation.
+3. `Safe.once` and `Safe.noEarly` give one callback after every borrowed handle in
+   the entire history has been dropped. `Safe.cause` requires the callback to be due
+   at that point. Without adoption the fresh shell must already be gone.
+   `Safe.prompt` permits no intervening event once release is due.
+4. `Safe.copyLabel` identifies the creator of the new allocation. `Safe.fresh`
+   separates it from all earlier allocations. `Safe.values` checks each snapshot.
+
+`DLPack.Lifetime.check_iff` proves both directions of
+`check ts = none ↔ SafeBatch ts`. For the converse, the proof splits the history
+at each event and uses the public properties to justify that step and the final
+cleanup. Every one of the 19 diagnostics therefore contradicts `SafeBatch`.
+[Lean regressions](../tests/Lifetime.lean) also use the properties directly.
+For instance, `[release, destroy false]` has one callback and no outstanding
+borrows. It violates `Safe.cause` because the fresh shell still exists at release.
 
 The proof starts at decoded observations. It assumes a complete serial history,
 accurate handle and storage identities, full-array aliases or independent copies,

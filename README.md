@@ -84,8 +84,11 @@ python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json  # exit 1, c
 
 The [offline CLI](tools/check_lifetime.py) kernel-checks every verdict.
 It returns 0 on success, 1 on a domain fault and 2 on malformed input,
-certificate mismatch or replay error. [Lifetime.sound](DLPack/Lifetime.lean)
-covers complete serial traces with accurate storage identities, unchanged
+certificate mismatch or replay error. [Lifetime.check_iff](DLPack/Lifetime.lean)
+proves that acceptance is equivalent to `SafeBatch`. All 19 domain faults
+therefore give proofs of `¬ SafeBatch`. Even for an unused capsule, the
+single callback must follow destruction of the fresh shell immediately.
+The profile covers complete serial traces with accurate storage identities, unchanged
 whole arrays, a non-null deleter and synchronous cleanup. The recorder,
 external byte comparison and native memory safety remain trusted.
 See the [event format and replay instructions](docs/lifetime.md).

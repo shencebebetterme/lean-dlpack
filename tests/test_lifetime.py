@@ -152,6 +152,21 @@ end Control
 """
         self.assertEqual(run_lean(source + control.encode()), b"")
 
+    def test_unused_capsule_released_before_destruction(self):
+        # This history has no borrow to violate Safe.noEarly. It still
+        # contradicts Safe.cause, and the CLI must issue a semantic refusal.
+        record = json.loads(GOOD.read_bytes())
+        record["sessions"][1]["events"].reverse()
+        path, proof = self.tmp / "reversed.json", self.tmp / "Reversed.lean"
+        path.write_text(json.dumps(record))
+        report = self.invoke(1, path, "--write", proof)
+        self.assertEqual((report["session"], report["index"], report["error"]),
+                         (1, 0, "early_release"))
+        self.assertEqual((report["releases"], report["word_mismatches"]), (3, 0))
+        self.assertIn("theorem conclusion : ¬ SafeBatch sample", proof.read_text())
+        self.assertEqual(report, self.invoke(1, path, "--verify", proof))
+        self.invoke(2, GOOD, "--verify", proof, mismatch=True)
+
 
 if __name__ == "__main__":
     unittest.main()

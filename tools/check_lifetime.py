@@ -175,6 +175,11 @@ theorem conclusion : ¬ SafeBatch sample := by
   exact (ok sample[{session}] (List.getElem_mem _)).separate
     {handle(src)} {handle(dst)} (by decide +kernel) rfl
 """
+        else:
+            result += """
+theorem conclusion : ¬ SafeBatch sample :=
+  fun safe => rejected ((DLPack.Lifetime.check_iff sample).mpr safe)
+"""
     return report, (base + result + "\nend Observed\n").encode()
 
 

@@ -12,6 +12,7 @@ export PYTHONOPTIMIZE=0
 PYTHON="${PYTHON:-python3}"
 lake --wfail build
 lake env lean -DwarningAsError=true tests/Examples.lean
+lake env lean --trust=0 -DwarningAsError=true tests/Lifetime.lean
 lake env lean -DwarningAsError=true tests/Audit.lean
 lake env leanchecker DLPack Main
 "$PYTHON" -W error tests/test_cli.py

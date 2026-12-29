@@ -67,7 +67,9 @@ python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json  # 退出码
 ```
 
 [离线工具](tools/check_lifetime.py)对每次判定进行 Lean 内核复验。通过、业务拒绝分别返回 0 和 1，
-输入格式错误、证书错配或重放失败返回 2。[Lifetime.sound](DLPack/Lifetime.lean)要求串行完整记录、可信的存储标识、
+输入格式错误、证书错配或重放失败返回 2。[Lifetime.check_iff](DLPack/Lifetime.lean)证明检查通过与
+`SafeBatch` 等价，因此 19 种业务拒绝均可给出 `¬ SafeBatch` 的证明。
+即使胶囊从未被接收，唯一的回调也必须紧随未改名胶囊的析构。模型要求串行完整记录、可信的存储标识、
 内容不变的完整数组、非空释放回调和同步清理。采集器、外部字节核对及原生代码的内存安全仍需信任。
 详见[事件格式和复采步骤](docs/lifetime.zh-CN.md)。
 

@@ -162,8 +162,12 @@ structure Safe (t : Trace) : Prop where
   single : t.events.count (.adopt true) + t.events.count .refused ≤ 1 ∧
     Event.adopt false ∉ t.events
   scalar : Event.adopt true ∈ t.events → t.dtype = .uint16
+  beforeDestroy : ∀ p e q, t.events = p ++ e :: q →
+    e = .adopt true ∨ e = .refused → ¬ShellGone p
   shell : t.events.count (.destroy true) + t.events.count (.destroy false) = 1
   transfer : Event.destroy true ∈ t.events ↔ Event.adopt true ∈ t.events
+  rename : ∀ p used q, t.events = p ++ .destroy used :: q →
+    (used = true ↔ Event.adopt true ∈ p)
   failure : Event.refused ∈ t.events →
     Event.adopt true ∉ t.events ∧ Event.destroy false ∈ t.events
   unique : (ids t.events).Nodup
@@ -171,10 +175,12 @@ structure Safe (t : Trace) : Prop where
   disposal : ∀ p h q, t.events = p ++ .drop h :: q → Interval p (.drop h :: q) h
   noEarly : ∀ p q, t.events = p ++ .release :: q →
     ∀ h ∈ grants t.events, h.storage = 0 → Event.drop h ∈ p
+  cause : ∀ p q, t.events = p ++ .release :: q → Due p
   prompt : ∀ p q, t.events = p ++ q → Due p → ∃ rest, q = .release :: rest
   access : ∀ p e q h, t.events = p ++ e :: q → e.access = some h → Interval p q h
   values : ∀ h ws, Event.read h ws ∈ t.events → ws = t.words
   shared : ∀ a b, Event.alias a b ∈ t.events → b.storage = a.storage
+  copyLabel : ∀ a b, Event.copy a b ∈ t.events → b.storage = b.id
   fresh : ∀ p a b q, t.events = p ++ .copy a b :: q →
     b.storage ≠ 0 ∧ ∀ h ∈ grants p, b.storage ≠ h.storage
   separate : ∀ a b, Event.copy a b ∈ t.events → b.storage ≠ a.storage
@@ -511,8 +517,13 @@ private theorem safe_trace (ok : scan i t [] t.events = none) : Safe t where
     intro consumed
     obtain ⟨_, _, eq⟩ := List.mem_iff_append.mp consumed
     exact (adopt_ok (local_at ok eq)).2.2.2
+  beforeDestroy _ _ _ eq attempt := by
+    rcases attempt with rfl | rfl
+    · exact (adopt_ok (local_at ok eq)).2.1
+    · exact (refuse_ok (local_at ok eq)).2
   shell := shell_count ok
   transfer := transfer ok
+  rename _ _ _ eq := (destroy_ok (local_at ok eq)).2
   failure := by
     intro failed
     have noAdopt := refused_not_adopted ok failed
@@ -521,6 +532,7 @@ private theorem safe_trace (ok : scan i t [] t.events = none) : Safe t where
   balanced := balanced ok
   disposal _ _ _ eq := from_live ok eq (drop_ok (local_at ok eq))
   noEarly _ _ := no_early ok
+  cause _ _ eq := release_ok (local_at ok eq)
   prompt pre post eq due := by
     cases post with
     | nil =>
@@ -536,6 +548,9 @@ private theorem safe_trace (ok : scan i t [] t.events = none) : Safe t where
   shared _ _ alias := by
     obtain ⟨_, _, eq⟩ := List.mem_iff_append.mp alias
     exact (alias_ok (local_at ok eq)).2.2
+  copyLabel _ _ copy := by
+    obtain ⟨_, _, eq⟩ := List.mem_iff_append.mp copy
+    exact (copy_ok (local_at ok eq)).2.2
   fresh _ _ _ _ eq := copy_fresh (split_at ok eq).1 (local_at ok eq)
   separate a _ made := by
     obtain ⟨_, _, eq⟩ := List.mem_iff_append.mp made
@@ -560,6 +575,116 @@ private theorem all_safe {xs : List Trace} (ok : checkFrom i xs = none) :
 fresh storage for copies and an exactly-once callback after all borrows. -/
 theorem sound {ts : List Trace} (ok : check ts = none) : SafeBatch ts :=
   all_safe ok
+
+/-! ### Converse
+
+Use only the public properties of the whole history to justify the next
+event at an arbitrary cut. This also lets a diagnostic refute safety. -/
+
+private theorem first_of_pair {x y : Event}
+    (total : t.events.count x + t.events.count y ≤ 1)
+    (eq : t.events = p ++ e :: q) (here : e = x ∨ e = y) :
+    ¬ (x ∈ p ∨ y ∈ p) := by
+  have positive (xs : List Event) (h : x ∈ xs ∨ y ∈ xs) :
+      0 < xs.count x + xs.count y := by
+    rcases h with h | h <;> have := List.count_pos_iff.mpr h <;> omega
+  intro earlier
+  have := positive p earlier
+  have later := positive (e :: q) (by rcases here with rfl | rfl <;> simp)
+  rw [eq, List.count_append, List.count_append] at total
+  omega
+
+private theorem Safe.new_id (safe : Safe t) (eq : t.events = p ++ e :: q)
+    (birth : e.grant = some b) : b.id ∉ ids p := by
+  have unique := safe.unique
+  rw [eq, ids, grants, List.filterMap_append, List.filterMap_cons, birth,
+    List.map_append, List.map_cons] at unique
+  exact fun prior => (List.nodup_append.mp unique).2.2 _ prior _ List.mem_cons_self rfl
+
+private theorem Interval.live (h : Interval p q a) : Live p a :=
+  ⟨List.count_pos_iff.mp (by rw [h.created]; decide), h.stillLive⟩
+
+private theorem Safe.permitted (safe : Safe t) (eq : t.events = p ++ e :: q) :
+    localCheck t p e = none := by
+  have present : e ∈ t.events := by rw [eq]; simp
+  cases e with
+  | adopt same =>
+    cases same with
+    | false => exact absurd present safe.single.2
+    | true =>
+      have first : ¬Offered p := first_of_pair safe.single.1 eq (.inl rfl)
+      rw [localCheck, ite_eq_right first, ite_eq_right (safe.beforeDestroy _ _ _ eq (.inl rfl)),
+        ite_eq_right (by decide), ite_eq_right (not_not_intro (safe.scalar present))]
+  | refused =>
+    have first : ¬Offered p := first_of_pair safe.single.1 eq (.inr rfl)
+    rw [localCheck, ite_eq_right first, ite_eq_right (safe.beforeDestroy _ _ _ eq (.inr rfl))]
+  | destroy used =>
+    have first : ¬ShellGone p := by
+      rw [ShellGone, or_comm]
+      exact first_of_pair (Nat.le_of_eq safe.shell) eq (by cases used <;> simp)
+    have name : used = decide (Event.adopt true ∈ p) :=
+      Bool.eq_iff_iff.mpr (by simpa using safe.rename _ _ _ eq)
+    rw [localCheck, ite_eq_right first, ite_eq_left name]
+  | release =>
+    have due := safe.cause _ _ eq
+    rw [localCheck, ite_eq_right due.1, ite_eq_left due]
+  | alias src dst =>
+    have live : Live p src := (safe.access _ _ _ _ eq rfl).live
+    have fresh : dst.id ∉ ids p := safe.new_id eq rfl
+    rw [localCheck, ite_eq_right (not_not_intro live), ite_eq_right fresh,
+      ite_eq_right (not_not_intro (safe.shared _ _ present))]
+  | copy src dst =>
+    have live : Live p src := (safe.access _ _ _ _ eq rfl).live
+    have fresh : dst.id ∉ ids p := safe.new_id eq rfl
+    rw [localCheck, ite_eq_right (not_not_intro live), ite_eq_right fresh, ite_eq_left (safe.copyLabel _ _ present)]
+  | read h ws =>
+    have live : Live p h := (safe.access _ _ _ _ eq rfl).live
+    rw [localCheck, ite_eq_right (not_not_intro live), ite_eq_right (not_not_intro (safe.values _ _ present))]
+  | drop h => rw [localCheck, ite_eq_left (safe.disposal _ _ _ eq).live]
+
+private theorem Safe.closed (safe : Safe t) : finish t.events = none := by
+  have called : Event.release ∈ t.events := List.count_pos_iff.mp (by rw [safe.once]; decide)
+  have gone : ShellGone t.events := by
+    apply Decidable.byContradiction
+    intro absent
+    have noShell := safe.shell
+    rw [List.count_eq_zero.mpr (fun mem => absent (.inr mem)),
+      List.count_eq_zero.mpr (fun mem => absent (.inl mem))] at noShell
+    omega
+  have dropped : ¬∃ h ∈ grants t.events, Event.drop h ∉ t.events := by
+    rintro ⟨h, granted, missing⟩
+    exact missing (List.count_pos_iff.mp (by rw [safe.balanced h granted]; decide))
+  rw [finish, ite_eq_right (fun due => due.1 called), ite_eq_right (not_not_intro gone), ite_eq_right dropped]
+
+private theorem Safe.scan_none (safe : Safe t) (eq : t.events = p ++ q) :
+    scan i t p q = none := by
+  induction q generalizing p with
+  | nil =>
+    rw [List.append_nil] at eq
+    rw [scan, ← eq, safe.closed]
+    rfl
+  | cons e q ih =>
+    have prompt : ¬ (e ≠ .release ∧ Due p) := by
+      rintro ⟨ne, due⟩
+      obtain ⟨_, next⟩ := safe.prompt _ _ eq due
+      exact ne (List.cons.inj next).1
+    rw [scan, step, ite_eq_right prompt, safe.permitted eq]
+    exact ih (p := p ++ [e]) (by simp [eq])
+
+private theorem SafeBatch.complete {ts : List Trace} (safe : SafeBatch ts) :
+    checkFrom i ts = none := by
+  induction ts generalizing i with
+  | nil => rfl
+  | cons t ts ih =>
+    have scan_ok : scan i t [] t.events = none :=
+      (safe t List.mem_cons_self).scan_none rfl
+    rw [checkFrom, scan_ok]
+    exact ih (fun x hx => safe x (List.mem_cons_of_mem _ hx))
+
+/-- The public history properties characterize the complete typed profile.
+In particular a failure of any of the scanner's checks contradicts safety. -/
+theorem check_iff (ts : List Trace) : check ts = none ↔ SafeBatch ts :=
+  ⟨sound, fun safe => safe.complete⟩
 
 end Proofs
 end DLPack.Lifetime
