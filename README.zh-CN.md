@@ -1,6 +1,6 @@
-# 用 Lean 验证 DLPack 张量视图
+# Lean DLPack · DLPack 张量视图
 
-[English](README.md) · [输入协议与前提](docs/protocol.md) · [定理导读](docs/proofs.md)
+[English](README.md) · [输入协议与前提](docs/protocol.md) · [定理导读](docs/proofs.md) · [Lean 项目目录](https://github.com/shencebebetterme/lean-portfolio/blob/main/README.zh-CN.md)
 
 **两个张量都能放进 18 字节，怎么判断接收方拿到的是转置矩阵？**
 对一个 3 × 3 的有符号 16 位整数矩阵，即使导出时漏掉转置，形状、存储空间和第一个元素仍然完全相同。验证器会指出一处可以手算的差异。

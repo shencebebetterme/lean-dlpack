@@ -1,6 +1,6 @@
 # Lean DLPack
 
-[中文](README.zh-CN.md) · [JSON protocol and assumptions](docs/protocol.md) · [Proof guide](docs/proofs.md)
+[中文](README.zh-CN.md) · [JSON protocol and assumptions](docs/protocol.md) · [Proof guide](docs/proofs.md) · [Lean Portfolio](https://github.com/shencebebetterme/lean-portfolio)
 
 **Both arrays fit in 18 bytes. Did the consumer get the transpose?** A square
 matrix can keep its dimensions, buffer and first element while its axes get
