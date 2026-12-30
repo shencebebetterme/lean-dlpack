@@ -1,12 +1,59 @@
 # Lean DLPack · DLPack 张量视图
 
-[English](README.md) · [输入协议与前提](docs/protocol.md) · [定理导读](docs/proofs.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
+验证 DLPack 张量视图对应的字节地址，并核对共享缓冲区何时可以释放。
 
-验证 DLPack 张量从生产者到消费者的交接。Lean 核对形状、元素类型、字节偏移和步长，证明对应坐标何时读取相同地址，并在不一致时定位出错坐标。
+[English](README.md) · [CPU 生命周期](docs/lifetime.zh-CN.md) · [输入协议与前提](docs/protocol.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory/blob/main/README.zh-CN.md)
 
-[复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-dlpack)
+> **适配器把复制换成了视图，DLPack 释放回调从事件 8 推迟到事件 13。两次实测读出的 16 个值依然逐一相同。**
+
+如果 NumPy 适配器承诺返回独立数组，可以先核对它是否还在借用生产者的缓冲区。Lean DLPack 从接收到最后一次使用逐个跟踪 CPU 句柄，指出首次违反约定的事件。
+
+## 生产者何时可以释放缓冲区？
+
+在仓库根目录运行以下命令。离线复验只需 [Lean 4.35.0](lean-toolchain) 和 Python 3.10 及以上版本的标准库，无需安装 NumPy 或 C 编译器。
+
+```sh
+lake build
+python3 -S tools/check_lifetime.py examples/lifetime/numpy.json
+
+# 反例，预期退出码 1
+python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json
+```
+
+[C 生产者](tools/lifetime_producer.c)导出四个 16 位整数。[采集器](tools/capture_lifetime.py)用 NumPy 核对存储共享关系，分别记录胶囊析构和托管张量的释放回调。`callback_indices[0]` 给出首个会话的回调位置，会话和事件均从 0 编号。
+
+| 会话 0 | 句柄 2 的存储编号 | 回调事件 | 回调后读取次数 | 退出码 |
+|---|---:|---:|---:|---:|
+| [正常复制，先丢弃胶囊](examples/lifetime/numpy.json) | 2 | 8 | 2 | 0 |
+| [用视图代替复制](examples/lifetime/numpy-bad.json) | 0 | 13 | 0 | 1 |
+| [正常复制，最后丢弃胶囊](examples/lifetime/numpy-alt.json) | 2 | 7 | 2 | 0 |
+
+**先看事件 2。** 第二份报告给出 `error: "copy_aliases_parent"`、`session: 0` 和 `index: 2`。记录 `["copy",[1,0],[2,0]]` 显示句柄 2 和父句柄仍共用存储 0。
+
+调用方需要独立存储时应使用 `.copy()`。正常复制后，最后两次读取访问的是副本及其视图，可以发生在回调之后。改用 `.view()`，借用会持续到最后一个视图被丢弃。两次实测都没有尝试非法读取。
+
+两份报告中，四次读取的 `word_mismatches` 均为 0，三个会话的 `releases` 合计均为 3。另外两个会话分别记录了未消费的胶囊和 NumPy 拒收 bfloat16 的情况。两者都要求释放回调紧随未消费胶囊的析构。
+
+### 保存并复验生命周期证明
+
+```sh
+out=$(mktemp -d)
+python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --write "$out/Safe.lean"
+python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --verify "$out/Safe.lean"
+# 下方两条命令均返回 1，确认这次复制仍与父数组共用存储。
+python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json --write "$out/Rejected.lean"
+python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json --verify "$out/Rejected.lean"
+```
+
+[检查器](tools/check_lifetime.py)在 `--verify` 模式下逐字节比对证书，只重放重新生成的源码。[Lifetime.check_iff](DLPack/Lifetime.lean#L686)证明检查通过与 `SafeBatch` 等价。退出码 **0** 表示内核已确认记录满足约定，**1** 表示检出 19 类错误中的一种并证明约定不成立，**2** 表示输入、读写、证书匹配或复验失败。
+
+[事件模型](DLPack/Lifetime.lean#L160)要求串行记录完整、存储标识准确、整块数组只读、释放回调非空且清理同步执行。回调位置和汇总数字来自记录。证明信任采集器与外部字节核对，未验证原生代码的内存安全或内存是否实际释放。详见[事件格式和复采步骤](docs/lifetime.zh-CN.md)。
 
 ## 证明边界
+
+[定理导读](docs/proofs.md) · [复验命令与证明](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-dlpack)
+
+Lean DLPack 还会核对形状、元素类型、字节偏移和步长。布局不一致时，可定位到字节地址发生变化的坐标。
 
 - [边界检查](DLPack/Descriptor.lean)对所支持的描述符给出充要判据，覆盖任意秩、负步长、零步长、向量元素、标量和空数组。访问越界时能给出合法的逻辑坐标及其越界的字节范围。
 - [视图比较](DLPack/Compare.lean)只需核对非空视图的基址和长度大于 1 的各轴步长，即可推断所有读取地址的关系。支持[正反切片](DLPack/Slice.lean)及[任意轴置换](DLPack/Transpose.lean)。
@@ -27,7 +74,8 @@ lake build
 p=examples/numpy
 python3 tools/check_transfer.py --verify-lean "$p/transpose.lean" "$p/transpose.json"
 python3 tools/check_transfer.py --verify-lean "$p/stale.lean" "$p/stale.json"  # 退出码 1
-python3 tools/check_transfer.py --emit-lean "$p/transpose.json" > /tmp/Transfer.lean
+out=$(mktemp -d)
+python3 tools/check_transfer.py --emit-lean "$p/transpose.json" > "$out/Transfer.lean"
 ```
 
 该入口只需 Python 标准库及 Lean，支持全部四种模式。通过返回 0，证明拒绝返回 1，
@@ -42,36 +90,6 @@ python3 tools/check_transfer.py --emit-lean "$p/transpose.json" > /tmp/Transfer.
 这里限定 DLPack 1.0、CPU 设备 0 和零拷贝，允许只读标志。
 需要信任主机给出的共同分配区、记录结果、JSON 解析及外部摘要核对。内核从类型化描述符开始验证，
 仅观察胶囊改名无法证明最终释放。
-
-## 生产者何时可以释放缓冲区？
-
-[C 生产者](tools/lifetime_producer.c)导出四个 16 位整数。NumPy 借用该数组，创建视图，再按要求复制。
-生产者分别记录胶囊析构和托管张量的释放回调。[采集器](tools/capture_lifetime.py)用 NumPy 检查各数组的内存共享关系。
-
-| 第一个胶囊，事件下标从 0 开始 | 释放回调下标 | 回调后读取次数 | 读错的整数个数 |
-|---|---:|---:|---:|
-| [正常复制，先丢弃胶囊](examples/lifetime/numpy.json) | 8 | 2 | 0 |
-| [正常复制，最后丢弃胶囊](examples/lifetime/numpy-alt.json) | 7 | 2 | 0 |
-| [适配器误用视图](examples/lifetime/numpy-bad.json) | 13 | 0 | 0 |
-
-第三组实测中，借用持续到最后一个视图被丢弃。16 个实测整数全部一致，Lean 仍能定位第 2 号事件违反了独立拷贝约定，
-并证明两者未分离。整个过程没有尝试非法读取。每份记录还包含一个未消费的胶囊，
-以及一次 NumPy 在接收前拒绝 bfloat16 的实测。两者均由未改名的胶囊负责释放。
-
-```sh
-lake build
-out=$(mktemp -d)
-python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --write "$out/Proof.lean"
-python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --verify "$out/Proof.lean"
-python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json  # 退出码 1，copy_aliases_parent
-```
-
-[离线工具](tools/check_lifetime.py)对每次判定进行 Lean 内核复验。通过、业务拒绝分别返回 0 和 1，
-输入格式错误、证书错配或重放失败返回 2。[Lifetime.check_iff](DLPack/Lifetime.lean)证明检查通过与
-`SafeBatch` 等价，因此 19 种业务拒绝均可给出 `¬ SafeBatch` 的证明。
-即使胶囊从未被接收，唯一的回调也必须紧随未改名胶囊的析构。模型要求串行完整记录、可信的存储标识、
-内容不变的完整数组、非空释放回调和同步清理。采集器、外部字节核对及原生代码的内存安全仍需信任。
-详见[事件格式和复采步骤](docs/lifetime.zh-CN.md)。
 
 ## 遗漏转置
 

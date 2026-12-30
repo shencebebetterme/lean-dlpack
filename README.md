@@ -1,12 +1,59 @@
 # Lean DLPack
 
-[中文](README.zh-CN.md) · [JSON protocol and assumptions](docs/protocol.md) · [Proof guide](docs/proofs.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
+Check which bytes two DLPack tensor views read and when the consumer can release the shared buffer.
 
-Verify a DLPack tensor handoff from a producer to a consumer. Lean compares shapes, element types, byte offsets and strides, proves when corresponding coordinates read the same addresses and identifies a mismatching coordinate on failure.
+[中文](README.zh-CN.md) · [CPU lifetime guide](docs/lifetime.md) · [JSON protocol and assumptions](docs/protocol.md) · [LeanFactory](https://github.com/shencebebetterme/LeanFactory)
 
-[Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-dlpack)
+> **Replacing a copy with a view delayed the DLPack release callback from event 8 to 13. All 16 sampled values still matched.**
+
+When a NumPy adapter promises an independent array, check whether it still holds the producer’s buffer. Lean DLPack follows each CPU handle from import to its last use and identifies the first event that violates the copy or lifetime rules.
+
+## When can the producer free its buffer?
+
+Run from the repository root with [Lean 4.35.0](lean-toolchain) and Python 3.10+. Replaying the saved events uses only the Python standard library, with no NumPy or C compiler required.
+
+```sh
+lake build
+python3 -S tools/check_lifetime.py examples/lifetime/numpy.json
+
+# Counterexample, expected exit 1
+python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json
+```
+
+A [C producer](tools/lifetime_producer.c) exports four 16-bit values. The [recorder](tools/capture_lifetime.py) uses NumPy to check storage sharing and logs capsule destruction separately from the managed-tensor callback. Read `callback_indices[0]` for the first session. Session and event indices start at zero.
+
+| Session 0 | Handle 2 storage | Callback event | Reads after callback | Exit |
+|---|---:|---:|---:|---:|
+| [Copy, capsule dropped first](examples/lifetime/numpy.json) | 2 | 8 | 2 | 0 |
+| [View substituted for copy](examples/lifetime/numpy-bad.json) | 0 | 13 | 0 | 1 |
+| [Copy, capsule dropped last](examples/lifetime/numpy-alt.json) | 2 | 7 | 2 | 0 |
+
+**Look at event 2.** The second report gives `error: "copy_aliases_parent"`, `session: 0` and `index: 2`. The entry `["copy",[1,0],[2,0]]` shows that handle 2 shares storage 0 with its parent.
+
+Use `.copy()` when the caller needs independent storage. With a real copy, the last two reads use the copy and its view after the callback. With `.view()`, the buffer stays borrowed until the final view is dropped. Neither run attempts an invalid read.
+
+Both reports show `word_mismatches: 0` across four snapshots and `releases: 3` across three sessions. The other two sessions cover an unused capsule and a NumPy refusal to import bfloat16. In both cases the callback must immediately follow destruction of the unconsumed capsule.
+
+### Save and replay a lifetime proof
+
+```sh
+out=$(mktemp -d)
+python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --write "$out/Safe.lean"
+python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --verify "$out/Safe.lean"
+# Each command below returns 1 and checks the same copy violation.
+python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json --write "$out/Rejected.lean"
+python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json --verify "$out/Rejected.lean"
+```
+
+[The checker](tools/check_lifetime.py) compares certificate bytes in `--verify` mode and replays only regenerated source. [Lifetime.check_iff](DLPack/Lifetime.lean#L686) equates acceptance with `SafeBatch`. Exit **0** means the kernel checked a proof of this contract for the recording. Exit **1** means it checked a proof of a violation, covering all 19 types of fault. Exit **2** covers invalid input, I/O, certificate mismatch or replay failure.
+
+The [event model](DLPack/Lifetime.lean#L160) assumes complete serial observations, accurate storage identities, read-only whole arrays, a non-null deleter and synchronous cleanup. Callback indices and summary counts come from the recording. The proof trusts the recorder and external byte comparison and does not establish native memory safety or actual deallocation. See the [event format and capture instructions](docs/lifetime.md).
 
 ## What Lean establishes
+
+[Proof guide](docs/proofs.md) · [Replay a proof](https://github.com/shencebebetterme/LeanFactory/blob/main/PROJECTS.md#lean-dlpack)
+
+Lean DLPack also checks shapes, element types, byte offsets and strides. A layout mismatch can identify a coordinate whose byte address changed.
 
 * [The bounds check](DLPack/Descriptor.lean) is necessary and sufficient for every logical element of a supported descriptor to fit. On failure the access witness is in shape and its bytes extend beyond the allocation. Signed and zero strides, vector lanes, empty arrays and rank-zero tensors are covered.
 * [The comparison](DLPack/Compare.lean) is complete for affine address equality. Only the base and strides of axes with more than one element matter for a nonempty view. [Slicing](DLPack/Slice.lean) supports positive and negative steps. [Transposition](DLPack/Transpose.lean) supports arbitrary axis permutations.
@@ -36,7 +83,8 @@ lake build
 p=examples/numpy
 python3 tools/check_transfer.py --verify-lean "$p/transpose.lean" "$p/transpose.json"
 python3 tools/check_transfer.py --verify-lean "$p/stale.lean" "$p/stale.json"  # exit 1
-python3 tools/check_transfer.py --emit-lean "$p/transpose.json" > /tmp/Transfer.lean
+out=$(mktemp -d)
+python3 tools/check_transfer.py --emit-lean "$p/transpose.json" > "$out/Transfer.lean"
 ```
 
 All four modes work with this Python standard-library CLI. Exit 0 means
@@ -50,48 +98,11 @@ addresses and in-bounds byte reads on any shared memory snapshot.
 [Handoff.stale](examples/numpy/stale.lean) proves a wrong export reached
 the receiver. `Handoff.changed` diagnoses a separate delivery mismatch.
 The [recorder](tools/capture_numpy.py) inspects the live header of the same
-capsule NumPy consumes, exclusively for its own local fixtures. Trust the
-host's allocation and observations, the JSON adapter and external digest
+capsule NumPy consumes, exclusively for its own local fixtures. This profile
+covers DLPack 1.0, CPU device 0 and zero-copy transfers, including read-only
+sources. Trust the host's allocation and observations, the JSON adapter and external digest
 comparison. The kernel starts at typed descriptors. Capsule renaming alone
 does not establish eventual release.
-
-## When can the producer free its buffer?
-
-A [C producer](tools/lifetime_producer.c) exports four 16-bit CPU values. NumPy
-borrows the array, makes a view and is asked to copy it. The producer logs
-the capsule destructor and the managed-tensor callback separately. The
-[recorder](tools/capture_lifetime.py) checks storage sharing with NumPy.
-
-| First session, zero-based events | Callback | Reads after callback | Wrong words |
-|---|---:|---:|---:|
-| [Copy, shell dropped first](examples/lifetime/numpy.json) | 8 | 2 | 0 |
-| [Copy, shell dropped last](examples/lifetime/numpy-alt.json) | 7 | 2 | 0 |
-| [Adapter substitutes a view](examples/lifetime/numpy-bad.json) | 13 | 0 | 0 |
-
-The last run retains the borrowed allocation through the final view. All
-16 sampled words match. Lean locates the broken copy contract at event 2
-and proves the requested separation false. No invalid read is attempted.
-Each recording also includes an unused capsule and a real NumPy refusal
-of a bfloat16 import, both with cleanup by the fresh capsule.
-
-```sh
-lake build
-out=$(mktemp -d)
-python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --write "$out/Proof.lean"
-python3 -S tools/check_lifetime.py examples/lifetime/numpy.json --verify "$out/Proof.lean"
-python3 -S tools/check_lifetime.py examples/lifetime/numpy-bad.json  # exit 1, copy_aliases_parent
-```
-
-The [offline CLI](tools/check_lifetime.py) kernel-checks every verdict.
-It returns 0 on success, 1 on a domain fault and 2 on malformed input,
-certificate mismatch or replay error. [Lifetime.check_iff](DLPack/Lifetime.lean)
-proves that acceptance is equivalent to `SafeBatch`. All 19 domain faults
-therefore give proofs of `¬ SafeBatch`. Even for an unused capsule, the
-single callback must follow destruction of the fresh shell immediately.
-The profile covers complete serial traces with accurate storage identities, unchanged
-whole arrays, a non-null deleter and synchronous cleanup. The recorder,
-external byte comparison and native memory safety remain trusted.
-See the [event format and replay instructions](docs/lifetime.md).
 
 ## A missing transpose
 
